@@ -1,14 +1,37 @@
-# Dynamic Pricing for Hotel Revenue Management with Reinforcement Learning
+<!-- HEADER -->
 
-Dynamic Pricing and Online Advertising · Politecnico di Milano
+<p align="center">
+  <img src="./assets/pricing_header.png" width="100%" alt="Dynamic Pricing for Hotel Revenue Management Header" />
+</p>
 
-![Python](https://img.shields.io/badge/Python-3.12-2F5D50?style=for-the-badge&logo=python&logoColor=white)
-![Stable-Baselines3](https://img.shields.io/badge/Stable--Baselines3-PPO-2F5D50?style=for-the-badge)
-![Gymnasium](https://img.shields.io/badge/Gymnasium-Env-2F5D50?style=for-the-badge)
-![MLflow](https://img.shields.io/badge/MLflow-Tracking-2F5D50?style=for-the-badge&logo=mlflow&logoColor=white)
+<h1 align="center">Dynamic Pricing for Hotel Revenue Management with Reinforcement Learning</h1>
 
-| 3 Room Categories | 365-day Episodes | PPO Agent |
-| :---: | :---: | :---: |
+<p align="center">
+  <i>Dynamic Pricing · Master Thesis · Politecnico di Milano</i>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.12-2F5D50?style=for-the-badge&logo=python&logoColor=white" alt="Python" />
+  <img src="https://img.shields.io/badge/Stable--Baselines3-PPO-2F5D50?style=for-the-badge" alt="Stable-Baselines3" />
+  <img src="https://img.shields.io/badge/Gymnasium-Env-2F5D50?style=for-the-badge" alt="Gymnasium" />
+  <img src="https://img.shields.io/badge/MLflow-Tracking-2F5D50?style=for-the-badge&logo=mlflow&logoColor=white" alt="MLflow" />
+</p>
+
+<!-- KEY METRICS -->
+
+<table align="center">
+  <tr>
+    <td align="center"><h2>3</h2>Room Categories</td>
+    <td align="center"><h2>365</h2>Days per Episode</td>
+    <td align="center"><h2>PPO</h2>RL Agent</td>
+	<td align="center"><h2>+XX%</h2>Revenue vs. Best Baseline</td>
+  </tr>
+</table>
+
+---
+
+> [!NOTE]
+> Work in progress: this README is not finished yet.
 
 ## 📝 Abstract
 
@@ -98,7 +121,7 @@ At confirmation, each booking gets a cancellation probability from a logistic re
 ([cancellation.py](pricing_advertising/requests/cancellation.py)):
 
 $$
-\operatorname{logit}(p_{\text{cancel}}) = \operatorname{logit}(p_0) + \beta_p x_p + \beta_s x_s + \beta_a x_a
+\mathrm{logit}(p_{\text{cancel}}) = \mathrm{logit}(p_0) + \beta_p x_p + \beta_s x_s + \beta_a x_a
 $$
 
 The three covariates are:
