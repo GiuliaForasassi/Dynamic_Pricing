@@ -46,7 +46,10 @@ class PPOOverrides(TypedDict, total=False):
         ({"eval_seeds": [100, 100]}, "Evaluation seeds must be distinct"),
         ({"eval_seeds": [43]}, "distinct from the training seeds"),
         ({"eval_seeds": [2**32]}, "Seeds must belong to the interval"),
-        ({"cancellation_config": {"daily_probability": -0.1}}, "Daily cancellation probability"),
+        (
+            {"cancellation_config": {"base_cancellation_prob": -0.1}},
+            "Base cancellation probability",
+        ),
     ],
 )
 def test_invalid_ppo_evaluation_configuration_fails_before_starting_run(
@@ -97,10 +100,11 @@ def test_invalid_ppo_evaluation_configuration_fails_before_starting_run(
             clip_range=0.1,
             net_arch=[16, 16],
             cancellation_config=dict(
-                daily_probability=0.01,
-                price_sensitivity=0.7,
-                high_season_multiplier=0.6,
-                reference_prices=(100.0, 200.0, 300.0),
+                base_cancellation_prob=0.2,
+                price_coef=0.7,
+                high_season_coef=-0.5,
+                advance_coef=0.3,
+                reference_advance=14.0,
                 timing_strength=0.6,
                 timing_decay_days=5.0,
             ),
@@ -228,18 +232,17 @@ def test_training_run_saves_vecnormalize_and_evaluates_in_euros(
     assert logged_params["cancellation_enabled"] is (cancellation_model is not None)
     if cancellation_model is not None:
         assert (
-            logged_params["cancellation_daily_probability"]
-            == cancellation_model.base_daily_cancellation_prob
+            logged_params["cancellation_base_probability"]
+            == cancellation_model.base_cancellation_prob
         )
+        assert logged_params["cancellation_price_coef"] == cancellation_model.price_coef
         assert (
-            logged_params["cancellation_price_sensitivity"] == cancellation_model.price_sensitivity
+            logged_params["cancellation_high_season_coef"] == cancellation_model.high_season_coef
         )
+        assert logged_params["cancellation_advance_coef"] == cancellation_model.advance_coef
         assert (
-            logged_params["cancellation_high_season_multiplier"]
-            == cancellation_model.high_season_multiplier
-        )
-        assert logged_params["cancellation_reference_prices"] == str(
-            cancellation_model.reference_prices
+            logged_params["cancellation_reference_advance"]
+            == cancellation_model.reference_advance
         )
         assert logged_params["cancellation_timing_strength"] == cancellation_model.timing_strength
         assert (
@@ -845,7 +848,7 @@ def test_reward_is_recognized_on_booking_day_in_metrics_and_artifacts(
     metrics, texts, artifacts = logged
     booking_day = date(2025, 2, 28)
     env, _ = make_env(collect_artifacts=True, start=booking_day, end=end)
-    env.cancellation_model = CancellationModel(base_daily_cancellation_prob=1.0) if cancel else None
+    env.cancellation_model = CancellationModel(base_cancellation_prob=1.0) if cancel else None
     env.artifact_snapshot_dates = {booking_day}
     env.request_generator.requests_by_day = {
         booking_day: [Request(booking_day, date(2025, 3, 10), 2, 1)]

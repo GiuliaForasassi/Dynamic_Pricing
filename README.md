@@ -1,281 +1,265 @@
-# Dynamic Pricing and Online Advertising
+# Dynamic Pricing for Hotel Revenue Management with Reinforcement Learning
 
-## Usage
+Dynamic Pricing and Online Advertising · Politecnico di Milano
 
-The project is based on [UV](https://docs.astral.sh/) as package manager and Make as command runner. You need to have both installed in your system to use this template.
+![Python](https://img.shields.io/badge/Python-3.12-2F5D50?style=for-the-badge&logo=python&logoColor=white)
+![Stable-Baselines3](https://img.shields.io/badge/Stable--Baselines3-PPO-2F5D50?style=for-the-badge)
+![Gymnasium](https://img.shields.io/badge/Gymnasium-Env-2F5D50?style=for-the-badge)
+![MLflow](https://img.shields.io/badge/MLflow-Tracking-2F5D50?style=for-the-badge&logo=mlflow&logoColor=white)
 
-### UV installation
+| 3 Room Categories | 365-day Episodes | PPO Agent |
+| :---: | :---: | :---: |
 
-To install `uv` you can use the following command:
+## 📝 Abstract
 
-```bash
-make install-uv
+This project studies **dynamic hotel pricing** as a sequential decision problem and solves it
+with **Reinforcement Learning**. A custom Gymnasium environment simulates one year of hotel
+operations, including stochastic booking requests, price-sensitive customers, room
+alternatives and cancellations.
+
+Prices are not chosen directly. Every day, the agent controls how fast the **BAR (Best
+Available Rate)** level of each future night increases. It does this through a **Bernstein
+polynomial** that maps the current occupancy of a night to the probability of raising its
+price level. The policy is trained with **Proximal Policy Optimization (PPO)** to maximise
+net booking revenue.
+
+The learned policy is compared with three fixed baselines:
+
+- **Random** — random Bernstein coefficients.
+- **Constant BAR** — prices never increase.
+- **Always increment** — the BAR level rises at every step.
+
+Results are averaged over multiple training seeds and fixed evaluation scenarios.
+
+## 🏨 Simulated Environment
+
+No real booking data is used: every component of the market is **simulated**. The only
+external input is the BAR price table ([data/bar_table.csv](data/bar_table.csv)).
+
+### Hotel
+
+- Three room categories with 1, 2 and 3 guests per room. In the `long` preset they have
+  100, 50 and 30 rooms.
+- Episode: 1 January – 31 December 2025, with one step per day.
+- Booking horizon: from tomorrow up to 360 days ahead, shown to the agent as 12 windows of 30 days.
+- Seasonality: January, February, July, August, September and December are **high season**.
+
+### Booking Requests
+
+Requests are generated in advance for the whole calendar and seeded for reproducibility
+([request_generator.py](pricing_advertising/requests/request_generator.py)).
+
+| Component | Model |
+| --- | --- |
+| Daily number of requests | $\mathcal{N}(\mu_s, (0.1\,\mu_s)^2)$, with $\mu_s = 1.2\,\bar\mu$ in high season, lower-bounded at $0.2\,\bar\mu$ |
+| Booking advance | Linearly decreasing weights over 1…360 days, doubled for high-season arrival dates |
+| Length of stay | $\lceil X \rceil$, $X \sim \text{LogNormal}(0.9,\,0.6)$, truncated at 7 nights |
+| Number of guests / category | Sampled in proportion to the number of rooms per category |
+
+### Customer Acceptance
+
+Customers accept or reject an offer according to a **logistic model**
+([logistic_function.py](pricing_advertising/acceptance/logistic_function.py)). Each offered
+stay has a reference daily price, computed night by night from the category base price,
+the season and the booking advance:
+
+$$
+p_{\text{ref}} = \frac{p_0^{(c)}}{L}\sum_{n=1}^{L} m_{\text{season}}(n)\, f_{\text{adv}}(n)
+$$
+
+Where:
+
+- $L$ is the length of stay and $n$ indexes its nights.
+- $m_{\text{season}} = 1.1$ in high season.
+- $f_{\text{adv}}$ decays linearly from $1.0$ for a same-day booking to $0.8$ at 360 days of advance.
+
+The acceptance probability is:
+
+$$
+P(\text{accept}) = \frac{1}{1 + \exp\left(\beta\,\dfrac{p_{\text{offer}} - p_{\text{ref}}}{\sigma_c}\right)}
+$$
+
+Where:
+
+- $p_{\text{offer}}$ is the average offered daily price.
+- $\beta = 1$.
+- $\sigma_c \in \{30, 45, 60\}$, one value per room category.
+
+### Alternatives
+
+If the requested category or period is unavailable, the hotel may offer **one alternative**:
+a different room category or a different period. A customer is 20% less likely to accept an
+offer whose period has changed. Each alternative can be switched on or off in the config
+(`allow_category_alternative`, `allow_period_alternative`).
+
+### Cancellations
+
+At confirmation, each booking gets a cancellation probability from a logistic regression
+([cancellation.py](pricing_advertising/requests/cancellation.py)):
+
+$$
+\operatorname{logit}(p_{\text{cancel}}) = \operatorname{logit}(p_0) + \beta_p x_p + \beta_s x_s + \beta_a x_a
+$$
+
+The three covariates are:
+
+- $x_p$ — relative deviation of the booked price from the reference price.
+- $x_s$ — fraction of booked nights that fall in high season.
+- $x_a$ — log of the booking advance.
+
+If the booking is drawn to cancel, the cancellation date is sampled between booking and
+check-in, with slightly higher weight near both ends. The released rooms can be sold again
+immediately, and the full booking value is refunded on the cancellation day.
+
+### Warmup
+
+So that the hotel is not empty on 1 January, each reset first simulates `warmup_days` before
+the episode start. These days use a frozen copy of the current policy. Warmup days produce no
+reward and no training steps.
+
+## 🧠 Methodology
+
+### 1. MDP Formulation
+
+**Observation** — a dictionary with:
+
+| Key | Shape | Description |
+| --- | --- | --- |
+| `occupancy` | 3 × 12 | Booked room-nights / capacity, per category and 30-day window |
+| `demand` | 3 × 12 | Normalised requests received, per category and window |
+| `bar_levels` | 3 × 12 | Mean BAR level / max level, per category and window |
+| `today` | 1 | Progress through the episode |
+| `seasonality` | {0,1} | Current season |
+| `calendar` | 2 | $(\sin, \cos)$ of the day of the year |
+
+**Action** — a tensor of shape 3 × 2 × 4, values in $[0,1]$: one set of 4 Bernstein
+coefficients for each room category and each season.
+
+**Reward** — the net revenue of the day:
+
+$$
+r_t = \text{gross booking revenue}_t - \text{refunds}_t
+$$
+
+The full value of a booking is earned on its confirmation day.
+
+### 2. BAR Pricing via Bernstein Polynomials
+
+Each future night $d$ and category $c$ has a BAR level $\ell_{c,d}$, initialised to 1. The
+price is read from the BAR table: $p_{c,d} = \text{BAR}[c][\ell_{c,d}]$.
+
+Every step, before today's requests are priced, each future night's level increases by 1
+with probability:
+
+$$
+P(\ell_{c,d} \leftarrow \ell_{c,d}+1) = \frac{1}{4}\sum_{k=0}^{3} \beta_k \binom{3}{k}\, o^k (1-o)^{3-k},
+\qquad \beta_k = \sum_{j \le k} \theta_j
+$$
+
+Where:
+
+- $o$ is the current occupancy of that night.
+- $\theta$ are the action coefficients selected by the night's season.
+
+The cumulative sum makes the curve non-decreasing in occupancy: the fuller a night is, the
+more likely its price is to rise. Levels only go up and are capped at the table maximum.
+([bernstein_model.py](pricing_advertising/pricing_model/bernstein_model.py))
+
+### 3. Daily Simulation Step
+
+```mermaid
+flowchart LR
+    A[Process due cancellations] --> B[Fetch today's requests]
+    B --> C[Availability check]
+    C --> D[Update BAR levels<br/>Bernstein policy]
+    D --> E[Quote prices from BAR table]
+    E --> F[Logistic acceptance]
+    F --> G[Confirm / offer alternative]
+    G --> H[Register bookings<br/>sample cancellation]
+    H --> I[Reward = revenue − refunds]
 ```
 
-Once you have those, you can just run
+### 4. Baselines
+
+| Policy | Behaviour |
+| --- | --- |
+| Random | Uniformly random Bernstein coefficients at every step |
+| Constant BAR | All coefficients 0: prices stay at the initial level |
+| Always increment | BAR level raised by 1 at every step for every night |
+
+## ⚙️ Training Setup
+
+Training uses PPO from Stable-Baselines3 with a `MultiInputPolicy`. Several seeds are
+trained in parallel processes, and everything is tracked with MLflow. Each experiment is
+defined by a JSON file in [configs/](configs/) and validated with Pydantic.
+
+| Hyperparameter | Value (`long.json`) |
+| --- | --- |
+| Total timesteps | 1,000,000 |
+| Parallel environments | 4 |
+| Rollout length (`n_steps`) | 730 |
+| Batch size | 365 |
+| Epochs per update | 10 |
+| Learning rate | 3e-4 |
+| Discount $\gamma$ | 0.999 |
+| GAE $\lambda$ | 0.98 |
+| Clip range | 0.2 |
+| Entropy coefficient | 0.0 |
+| Network | $\pi$: [64, 64], $V$: [64, 64] |
+| Reward normalisation | `VecNormalize` (reward only, clip 10) |
+| Training seeds | 8 |
+| Evaluation | Every 10,000 vectorized steps on 4 fixed evaluation seeds |
 
 ```bash
-make dev-sync
-```
-
-### Experiment configuration
-
-Each experiment uses a standalone JSON file validated at startup with Pydantic.
-The default is `configs/quick.json`, a short run for testing and profiling. The
-long preset preserves the original PPO experiment:
-
-```bash
-python -m pricing_advertising
+make dev-sync                                         # install dependencies with uv
 python -m pricing_advertising --config configs/long.json
 python -m pricing_advertising --config configs/quick.json --check-config
 ```
 
-Copy either file to create another experiment. Its `run`, `simulation`, `ppo`,
-`evaluation`, and `cancellation` sections specify the entire run; files do not
-inherit or merge settings. An explicit `--config` path is relative to the current
-working directory. `bar_table_path` is relative to the JSON file, while model output
-and a relative SQLite tracking URI remain relative to the working directory. An
-existing `MLFLOW_TRACKING_URI` environment variable overrides the configured URI.
-The parent MLflow run stores the effective configuration as `resolved_config.json`.
+## 📊 Experimental Results
 
-Use `run.use_subprocesses: false` to profile training in the main process. The
-quick preset keeps warmup, cancellations, alternatives, baseline comparisons and
-evaluation plots enabled, but is not intended to produce a trained policy.
-Individual categories may have zero rooms; the hotel must have at least one room.
-The number of category slots and the 360-day observation window remain fixed.
+Policies are compared by net annual revenue, averaged over evaluation episodes within each
+seed and then over seeds.
 
-### PPO evaluation configuration
+| TBD | TBD | TBD |
+| :---: | :---: | :---: |
+| PPO mean revenue | Best baseline | Improvement |
 
-Set `evaluation.eval_seeds` to select evaluation scenarios. The list must be
-nonempty, contain distinct seeds in `[0, 2**32)`, and not overlap with any training
-environment seed (`seed + index` for each training run).
+![Learning curve](assets/learning_curve.png)
+*Mean evaluation reward vs. training timesteps, with baseline reference lines.*
 
-- `n_envs` controls parallel **training** environments only.
-- `n_eval_envs = len(eval_seeds)` and `n_eval_episodes = n_eval_envs` are derived,
-	not independent settings: each PPO evaluation runs one episode per evaluation seed.
-- All training runs use the same evaluation seeds. Each evaluation environment
-	replays its fixed scenario at every checkpoint and in the final evaluation.
-- `eval_frequency` is a positive number of vectorized training steps between
-	evaluations, passed directly to the callback. The interval in total training
-	timesteps is `eval_frequency * n_envs`, recorded in child MLflow runs as
-	`effective_eval_frequency`: `10000` with four training environments means
-	one evaluation every 40,000 total training timesteps.
-- `evaluation.evaluate_baselines` controls the baseline reference lines in PPO
-	plots. Standalone baseline simulations are separate Python APIs and are not
-	selected by the experiment CLI.
+![Occupancy](assets/occupancy.png)
+*Occupancy per room category over the episode.*
 
-Parent and child MLflow runs record `n_eval_envs` and `eval_episodes`.
+![BAR trajectories](assets/bar_levels.png)
+*BAR level evolution for selected stay dates.*
 
-### Warmup
+| Policy | Net revenue (€) | Occupancy (%) | Acceptance rate (%) | Cancellations |
+| --- | --- | --- | --- | --- |
+| PPO | TBD | TBD | TBD | TBD |
+| Random | TBD | TBD | TBD | TBD |
+| Constant BAR | TBD | TBD | TBD | TBD |
+| Always increment | TBD | TBD | TBD | TBD |
 
-`simulation.warmup_days` (60 in the long preset, 0 disables it) simulates that many
-days before `start_simulation` at every environment reset, so the hotel is not empty on the
-first day. Warmup days are not part of the episode: no steps, no reward, no loss,
-and day indices and axes still start at `start_simulation`. Stay-day request counts and
-booked mean prices include warmup requests and confirmed bookings for nights within the
-episode; request-day counts exclude warmup arrivals. Booked mean prices exclude cancelled
-bookings, while alternatives by original check-in day include warmup offers. Occupancy, demand and BAR
-levels of the nights from `start_simulation` on are kept, along with surviving future
-bookings when cancellations are enabled.
+## 📁 Repository Structure
 
-- The warmup actions come from a frozen copy of the current policy: training environments
-	refresh it at every rollout start, evaluation environments at every evaluation
-	(deterministic). Episodes that end mid-rollout reset with the policy of that rollout.
-- Baselines in the PPO reference lines use their own policy during warmup.
-- Request calendars include the warmup days, so a seed's calendar differs from the one
-	generated with `warmup_days=0`.
-- `PricingEnv` needs `set_warmup_policy(callable)` when `warmup_days > 0` (not needed with
-	`bar_update_mode` set). Observations passed to the policy are not normalized.
+- 📂 [configs/](configs/) — Experiment presets (`quick`, `medium`, `long`).
+- 📂 [data/](data/) — BAR price table.
+- 📂 [pricing_advertising/](pricing_advertising/)
+  - 📂 `environment/` — `PricingEnv` Gymnasium environment.
+  - 📂 `requests/` — Request generator, offers and cancellation model.
+  - 📂 `acceptance/` — Logistic and threshold acceptance models.
+  - 📂 `pricing_model/` — BAR table and Bernstein model.
+  - 📂 `hotel/` — Hotel and room inventory.
+  - 📂 `training/` — PPO training, multi-seed runner, warmup policy, baselines, Optuna tuning.
+  - 📂 `plots/` — Trackers, callbacks and MLflow evaluation plots.
+  - 📂 `diagnostics/` — Acceptance curves, sensitivity analyses, fixed-policy diagnostics.
+  - 📂 `cprofile/` — Profiling scripts.
+  - 📄 `config.py` — Pydantic experiment schema.
+- 📂 [tests/](tests/) — Pytest suite.
+- 📄 [Makefile](Makefile) — `format`, `lint`, `test`, `all-validation`.
+- 📝 [README.md](README.md) — Project documentation.
 
-### Booking cancellations
+## 👥 Contributors
 
-Configure the `cancellation` section in the experiment JSON:
-
-```json
-"cancellation": {
-	"base_daily_cancellation_prob": 0.005,
-	"high_season_multiplier": 0.8,
-	"timing_strength": 0.3,
-	"timing_decay_days": 3.0
-}
-```
-
-Set `"cancellation": null` to disable cancellations throughout the experiment.
-`run_simulation` constructs `CancellationModel(**cancellation_config)` only when the
-config is not `None`; an empty dictionary enables the model with its defaults.
-The same model is passed to training, evaluation, their warmup environments and
-the PPO baseline reference lines. `run_simulation` defaults to `cancellation_config=None`.
-Direct `PricingEnv` calls still accept `cancellation_model`, defaulting to `None`.
-Setting `base_daily_cancellation_prob=0` also disables cancellations.
-Child MLflow runs record whether cancellations are enabled and the model parameters.
-
-At confirmation, cancellation is sampled in two stages:
-
-First, compute the probability that the booking ever cancels before check-in, then
-make one uniform draw: `draw < cancellation_prob` selects cancellation.
-
-Then, only for a booking selected to cancel, sample its cancellation date from a
-distribution that slightly favors days near booking and near check-in.
-
-There are no repeated daily cancellation draws. This replaces the previous daily-hazard
-model; it does not preserve that model's overall cancellation probabilities or seeded
-trajectories. Eligible cancellation dates are strictly after confirmation and strictly
-before check-in. Future cancellation dates are diagnostic-only, never part
-of policy observations or pricing decisions. Cancellation releases the whole stay
-before that day's availability checks and pricing, so rooms can be resold immediately.
-The intended cancellation window excludes booking day, check-in day, and the stay. Pricing sees
-released rooms that day, and the policy sees updated occupancy in its next observation.
-
-The model uses the final confirmed category, nightly prices and stay, including
-alternative offers. Let $r$ be the average nightly price divided by the category's
-reference price, $f$ the fraction of booked nights in `HIGH_SEASON`, $A$ the advance
-in days at confirmation, and $m$ the `high_season_multiplier`. For $0<p_0<1$:
-
-$$
-q = \frac{p_0}{1-p_0}\exp(-(r-1))\left[1-(1-m)f\right]\log_{10}(A),
-\qquad p_{\text{cancel}} = \frac{q}{1+q}.
-$$
-
-The configuration key `base_daily_cancellation_prob` is retained as a legacy name:
-it supplies $p_0$, a reference **per-booking** probability, not a daily hazard. At ten
-days' advance, the defaults give a 0.5% probability at reference price in low season,
-approximately 0.41% at 20% above reference, and 0.40% at reference price in high season.
-Advance affects the cancellation odds through $\log_{10}(A)$; the resulting probability
-is not compounded over the eligible days. Reference prices come directly from
-`LOGISTIC_ACCEPTANCE_AVG_PRICES`, indexed by room category. No acceptance lead-time or
-seasonal price adjustment is applied to these references. Later BAR
-changes do not change an existing booking's cancellation probability. These parameters
-are starting assumptions, not fitted cancellation statistics. Explicit probability
-endpoints $p_0=0$ and $p_0=1$ bypass the odds formula: zero disables cancellations,
-while one always selects cancellation. When eligible days exist, the cancellation
-date is still sampled rather than forced onto the first eligible day.
-
-For $n=A-1>0$ eligible days and day $t=1,\ldots,n$ after booking, let $s$ be
-`timing_strength` and $\tau$ be `timing_decay_days`:
-
-$$
-a_t = 1+s\left(e^{-(t-1)/\tau}+e^{-(n-t)/\tau}\right),
-\qquad w_t = \frac{a_t}{\sum_{j=1}^{n}a_j}.
-$$
-
-The weights sum to one and describe the cancellation date **conditional on cancellation**.
-The unconditional probability of cancellation on day $t$ is $p_{\text{cancel}}w_t$;
-the probability of no cancellation is $1-p_{\text{cancel}}$. Timing parameters change
-when a selected cancellation occurs, not whether the booking is selected to cancel.
-
-The default $s=0.3$ gently increases the conditional date weights at both ends, with
-the boost decaying over roughly three days. `timing_strength` must be finite and
-non-negative; `timing_decay_days` must be finite and positive. Setting
-`timing_strength=0` gives a uniform distribution over eligible days, not a geometric
-distribution. One or two eligible days also have uniform date weights. Runs remain
-reproducible with the same configuration and seed.
-
-Stored `cancellation_probability` values represent the whole-booking
-$p_{\text{cancel}}$, not a daily hazard or a date weight. Changing timing can still
-change episode revenue through resale opportunities and whether refunds occur before
-episode end.
-
-- Main-episode bookings earn their full revenue on confirmation day; a cancellation
-	subtracts the original full price from reward on cancellation day.
-- Warmup bookings can cancel and release rooms, but their refunds never reduce
-	main-episode reward because their original revenue was outside the episode.
-- There is no settlement after episode end. Late bookings may therefore earn revenue
-	without a later refund being simulated. Discounting also makes a delayed refund
-	offset less of the original sale in discounted return; reward timing is unchanged.
-- `step_metrics` and evaluation artifacts include `cancellations`, `num_cancelled`,
-	`gross_booking_revenue`, `refund_total` and `reward_refund_total`. Events link to
-	confirmed artifact rows through episode-local `booking_id` and distinguish warmup
-	refunds from reward debits. Reward CSVs and `step_reward` report net revenue.
-- Historical confirmations, request-cohort snapshots and booking-day revenue charts
-	remain gross booking records. Stay-day booked mean prices exclude cancelled bookings;
-	refunds are not negative nightly prices. Actual hotel
-	occupancy reflects cancellations; historical demand and BAR levels are not reversed.
-- A separate cancellation RNG preserves the existing BAR, alternative and acceptance
-	streams. Identical policy/configuration/seed replays the same cancellations, including
-	warmup; ordinary unseeded resets continue RNG progress.
-
-#### Cancellation Reporting
-
-- `cancellation_amount/by_cancellation_day/mean_completed_episodes/{train,val}`
-	counts cancelled reservations on each one-based simulation day, averaged across
-	completed episodes. There is no reservation or room-capacity denominator: a cancelled
-	multi-night booking counts once. Warmup-origin cancellations count too, even though
-	they do not debit reward. Incomplete episodes are excluded.
-- `episodes/{train,val}/episode_<id>_cancellation.csv` stores each episode's raw daily
-	counts. `cancellation_amount/by_training_timesteps/{train,val}` reports mean daily
-	counts over completed episodes since the previous logging step.
-- `cancellation_plots/<price_plot_request_date>/<timesteps>_timesteps/env_<id>/episode_<id>.png`
-	contains three category panels. The x-axis is absolute stay day (1 = simulation start),
-	from the snapshot date through episode end, matching occupancy plots. Each night
-	stacks non-voided reservations and voided reservations (scheduled to cancel later but
-	still occupying inventory); their sum equals the total-reservations outline.
-- Snapshots are end-of-day, after cancellations and new confirmations. Counts include
-	all active reservations, including earlier confirmations and warmup bookings, not
-	just requests received on the snapshot date. Already-cancelled bookings are excluded.
-	Unlike the daily cancellation metric, a multi-night booking contributes once to each
-	reserved stay night. Disabled cancellations produce zero voided counts.
-- Parent runs write `mean_over_seeds.png` under the same date/timestep folders, averaging
-	episodes within each seed before averaging seeds equally. Legacy snapshots without
-	voided-state data are not interpreted as zeros; cancellation plots are skipped if
-	the necessary data is missing from any contributing snapshot.
-
-### Episode Revenue and Reward Artifacts
-
-Each evaluation checkpoint produces two full-episode charts, independent of
-`price_plot_request_dates`. Neither chart pools different training checkpoints.
-
-- `booked_revenue_plots/<timesteps>_timesteps/env_<id>/episode_<id>.png`
-	shows retrospective **net booked revenue by stay day** (1 = simulation start).
-	Actual nightly prices of confirmed bookings are summed across room categories:
-	green is bookings made during simulation, red is bookings made during warmup,
-	and the outline is their total. Cancellations observed by episode completion
-	remove the affected stay nights from the original booking-origin component.
-	Only nights within the inclusive simulation calendar are shown; no snapshot-day
-	filter or post-episode settlement is applied.
-- `reward_plots/<timesteps>_timesteps/env_<id>/episode_<id>.png`
-	shows **daily reward by simulation day**, using raw, unnormalized values.
-	Green extends above zero for that day's gross booking revenue; red extends
-	below zero for cancellation debits; the blue line is net reward. Net reward can
-	be negative. Here colors identify positive/negative contributions, not booking
-	origins. Warmup-origin refunds are excluded, matching the environment's reward.
-	Full booking values are recognized on confirmation day, even for stays beyond
-	the episode end, so this series is not the stay-day revenue total.
-- Child runs also write `mean_over_episodes.png` in each chart's timestep folder.
-	Parent runs write `mean_over_seeds.png`: evaluation episodes are averaged within
-	each training seed, then the seed means are averaged with equal weights at the
-	same checkpoint. All reward components use identical contributors and weights.
-	Individual plots retain cancellation spikes that averages may hide.
-- Evaluation JSON stores the initial warmup nightly revenue on the first step;
-	the existing booking, cancellation and reward fields supply the remaining data.
-	Legacy artifacts without warmup totals cannot produce the revenue split;
-	artifacts without reward component data cannot produce the decomposed reward
-	chart. Missing data is never substituted with zeros. Summary titles report the
-	actual contributor count, and incompatible calendars cannot be averaged.
-
-### Formatting, Linting and Testing
-
-You can configure Ruff by editing the `.ruff.toml` file. It is currently set to the default configuration.
-
-Format your code:
-
-```bash
-make format
-```
-
-Run linters (ruff and mypy):
-
-```bash
-make lint
-```
-
-Run tests:
-
-```bash
-make test
-```
-
-Or you can run them all at once:
-
-```bash
-make all-validation
-```
+- [Giulia Forasassi](https://github.com/GiuliaForasassi)

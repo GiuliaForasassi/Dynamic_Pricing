@@ -167,14 +167,17 @@ def run_simulation(
                 "allow_period_alternative": allow_period_alternative,
                 "warmup_days": warmup_days,
                 "cancellation_enabled": cancellation_model is not None
-                and cancellation_model.base_daily_cancellation_prob > 0,
+                and cancellation_model.base_cancellation_prob > 0,
             }
         )
         if cancellation_model is not None:
             mlflow.log_params(
                 {
-                    "cancellation_daily_probability": cancellation_model.base_daily_cancellation_prob,
-                    "cancellation_high_season_multiplier": cancellation_model.high_season_multiplier,
+                    "cancellation_base_probability": cancellation_model.base_cancellation_prob,
+                    "cancellation_price_coef": cancellation_model.price_coef,
+                    "cancellation_high_season_coef": cancellation_model.high_season_coef,
+                    "cancellation_advance_coef": cancellation_model.advance_coef,
+                    "cancellation_reference_advance": cancellation_model.reference_advance,
                     "cancellation_timing_strength": cancellation_model.timing_strength,
                     "cancellation_timing_decay_days": cancellation_model.timing_decay_days,
                 }

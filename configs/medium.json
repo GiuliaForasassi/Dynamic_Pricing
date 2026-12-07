@@ -37,5 +37,11 @@
     "price_plot_request_dates": ["2025-01-15", "2025-02-28", "2025-04-15"],
     "evaluate_baselines": true
   },
-  "cancellation": {"base_daily_cancellation_prob": 0.005, "high_season_multiplier": 0.8}
+  "cancellation": {
+    "base_cancellation_prob": 0.15,
+    "price_coef": 1.0,
+    "high_season_coef": -0.2,
+    "advance_coef": 0.5,
+    "reference_advance": 30.0
+  }
 }

@@ -51,7 +51,7 @@ def test_load_and_adapt_config(values, tmp_path):
     kwargs = config.runner_kwargs()
     assert kwargs["start_simulation"] == date(2025, 1, 1)
     assert kwargs["price_plot_request_dates"] == [(2025, 1, 7)]
-    assert kwargs["cancellation_config"]["daily_probability"] == 0.005
+    assert kwargs["cancellation_config"]["base_cancellation_prob"] == 0.15
     assert kwargs["cancellation_config"]["timing_strength"] == 0.3
     assert kwargs["cancellation_config"]["timing_decay_days"] == 3.0
     assert kwargs["eval_seeds"] == [100]
@@ -76,7 +76,9 @@ def test_custom_cancellation_timing_is_forwarded(values, strength):
         ("simulation", "end_simulation", "2024-12-31"),
         ("evaluation", "eval_seeds", [21]),
         ("evaluation", "price_plot_request_dates", ["2025-02-01"]),
-        ("cancellation", "daily_probability", 2),
+        ("cancellation", "base_cancellation_prob", 2),
+        ("cancellation", "price_coef", float("inf")),
+        ("cancellation", "reference_advance", 0),
         ("cancellation", "timing_strength", -1),
         ("cancellation", "timing_strength", float("inf")),
         ("cancellation", "timing_strength", float("nan")),

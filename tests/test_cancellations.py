@@ -17,52 +17,70 @@ from pricing_advertising.plots.episode_metrics import EpisodeMetrics
 from pricing_advertising.pricing_model import bar_table
 from pricing_advertising.requests.cancellation import CancellationModel
 from pricing_advertising.requests.request import Request
+from pricing_advertising.utils.constants import LOGISTIC_ACCEPTANCE_AVG_PRICES
 
 
 @pytest.fixture
 def cancellation_model():
-    return CancellationModel(reference_prices=(100.0, 200.0, 300.0))
+    return CancellationModel()
+
+
+LOW_SEASON = date(2025, 3, 1)
+REF1 = float(LOGISTIC_ACCEPTANCE_AVG_PRICES[1])
 
 
 @pytest.mark.parametrize(
-    "check_in,prices,odds_factor",
+    "check_in,prices,advance,odds_factor",
     [
-        (date(2025, 3, 1), (100.0,), 1.0),
-        (date(2025, 3, 1), (120.0,), exp(-0.2)),
-        (date(2025, 7, 1), (100.0,), 0.8),
-        (date(2025, 6, 30), (100.0, 100.0), sqrt(0.8)),
+        (LOW_SEASON, [REF1], 30, 1.0),
+        (LOW_SEASON, [1.2 * REF1], 30, exp(0.2)),
+        (date(2025, 7, 1), [REF1], 30, exp(-0.2)),
+        (date(2025, 6, 30), [REF1, REF1], 30, exp(-0.1)),
+        (LOW_SEASON, [REF1], 120, sqrt(4)),
+        (LOW_SEASON, [REF1], 0, sqrt(1 / 30)),
     ],
 )
-def test_probability_matches_agreed_odds(cancellation_model, check_in, prices, odds_factor):
-    odds = 0.005 / 0.995 * odds_factor
-    assert cancellation_model.probability(
-        RoomCategory.CATEGORY1, check_in, prices
+def test_probability_matches_logistic_odds(
+    cancellation_model, check_in, prices, advance, odds_factor
+):
+    odds = 0.15 / 0.85 * odds_factor
+    assert cancellation_model.cancellation_probability(
+        RoomCategory.CATEGORY1, check_in, prices, advance
     ) == pytest.approx(odds / (1 + odds))
 
 
 def test_probability_uses_average_price_and_category(cancellation_model):
     for category in RoomCategory:
-        price = 100.0 * category.value
-        for prices in [(price,), (price * 0.5, price * 1.5)]:
-            assert cancellation_model.probability(
-                category, date(2025, 3, 1), prices
-            ) == pytest.approx(0.005)
+        price = float(LOGISTIC_ACCEPTANCE_AVG_PRICES[category.value])
+        for prices in [[price], [price * 0.5, price * 1.5]]:
+            assert cancellation_model.cancellation_probability(
+                category, LOW_SEASON, prices, 30
+            ) == pytest.approx(0.15)
 
 
-def test_probability_decreases_with_price(cancellation_model):
-    probabilities = [
-        cancellation_model.probability(RoomCategory.CATEGORY1, date(2025, 3, 1), (price,))
-        for price in (0.0, 50.0, 100.0, 120.0, 1000.0, 1e308)
+def test_probability_increases_with_price_and_advance(cancellation_model):
+    by_price = [
+        cancellation_model.cancellation_probability(
+            RoomCategory.CATEGORY1, LOW_SEASON, [price], 30
+        )
+        for price in (0.0, 50.0, REF1, 1.2 * REF1, 1000.0, 1e308)
     ]
-    assert probabilities == sorted(probabilities, reverse=True)
-    assert all(0 <= probability <= 1 for probability in probabilities)
+    by_advance = [
+        cancellation_model.cancellation_probability(
+            RoomCategory.CATEGORY1, LOW_SEASON, [REF1], advance
+        )
+        for advance in (1, 7, 30, 90, 365)
+    ]
+    assert by_price == sorted(by_price)
+    assert by_advance == sorted(by_advance)
+    assert all(0 <= probability <= 1 for probability in by_price + by_advance)
 
 
 @pytest.mark.parametrize("probability", [0.0, 1.0])
 def test_probability_endpoints(probability):
-    model = CancellationModel(base_daily_cancellation_prob=probability)
+    model = CancellationModel(base_cancellation_prob=probability)
     assert (
-        model.cancellation_probability(RoomCategory.CATEGORY1, date(2025, 7, 1), (500.0,))
+        model.cancellation_probability(RoomCategory.CATEGORY1, date(2025, 7, 1), [500.0], 30)
         == probability
     )
 
@@ -70,17 +88,15 @@ def test_probability_endpoints(probability):
 @pytest.mark.parametrize(
     "kwargs",
     [
-        {"daily_probability": -0.1},
-        {"daily_probability": 1.1},
-        {"daily_probability": float("nan")},
-        {"price_sensitivity": -1},
-        {"price_sensitivity": float("inf")},
-        {"high_season_multiplier": 0},
-        {"high_season_multiplier": 1.1},
-        {"high_season_multiplier": float("nan")},
-        {"reference_prices": (100.0,)},
-        {"reference_prices": (100.0, 0.0, 300.0)},
-        {"reference_prices": (100.0, float("inf"), 300.0)},
+        {"base_cancellation_prob": -0.1},
+        {"base_cancellation_prob": 1.1},
+        {"base_cancellation_prob": float("nan")},
+        {"price_coef": float("inf")},
+        {"high_season_coef": float("nan")},
+        {"advance_coef": float("-inf")},
+        {"reference_advance": 0},
+        {"reference_advance": -1},
+        {"reference_advance": float("inf")},
         {"timing_strength": -0.1},
         {"timing_strength": float("nan")},
         {"timing_strength": float("inf")},
@@ -95,17 +111,16 @@ def test_invalid_model_configuration(kwargs):
         CancellationModel(**kwargs)
 
 
-@pytest.mark.parametrize("prices", [(), (-1.0,), (float("nan"),), (float("inf"),)])
+@pytest.mark.parametrize("prices", [[], [-1.0], [float("nan")], [float("inf")]])
 def test_invalid_nightly_prices(cancellation_model, prices):
     with pytest.raises(ValueError, match="Nightly prices"):
-        cancellation_model.probability(RoomCategory.CATEGORY1, date(2025, 3, 1), prices)
+        cancellation_model.cancellation_probability(
+            RoomCategory.CATEGORY1, LOW_SEASON, prices, 30
+        )
 
 
-def test_configuration_is_pickleable_and_copies_references():
-    references = [100.0, 200.0, 300.0]
-    model = CancellationModel(reference_prices=references)
-    references[0] = 1.0
-    assert model.reference_prices == (100.0, 200.0, 300.0)
+def test_configuration_is_pickleable():
+    model = CancellationModel(price_coef=2.0, reference_advance=14.0)
     assert pickle.loads(pickle.dumps(model)) == model
 
 
@@ -206,7 +221,7 @@ def make_cancellation_env(monkeypatch):
             "allow_period_alternative": False,
             "collect_eval_artifacts": True,
             "cancellation_model": CancellationModel(
-                base_daily_cancellation_prob=1.0, timing_strength=0
+                base_cancellation_prob=1.0, timing_strength=0
             ),
         }
         config.update(kwargs)
@@ -384,7 +399,7 @@ def test_biased_schedule_keeps_inventory_until_due(
         {booked_on: [Request(booked_on, check_in, 2, 1)]},
         warmup_days=warmup_days,
         cancellation_model=CancellationModel(
-            base_daily_cancellation_prob=0.2, price_sensitivity=0, high_season_multiplier=1
+            base_cancellation_prob=0.2, price_coef=0, high_season_coef=0, advance_coef=0
         ),
     )
     weights = 1 + 0.3 * (np.exp(-np.arange(3) / 3) + np.exp(-np.arange(2, -1, -1) / 3))
@@ -538,7 +553,7 @@ def test_seeded_resets_replay_cancellations_and_clear_state(make_cancellation_en
     env = make_cancellation_env(
         calendar,
         hotel=Hotel(50, 1, 1),
-        cancellation_model=CancellationModel(base_daily_cancellation_prob=0.3),
+        cancellation_model=CancellationModel(base_cancellation_prob=0.3),
     )
     episodes = []
     for _ in range(2):
@@ -559,7 +574,7 @@ def test_disabled_model_preserves_legacy_behavior_and_rngs(make_cancellation_env
     calendar = {START: [Request(START, START + timedelta(days=3), 2, 1)]}
     disabled = make_cancellation_env(calendar, cancellation_model=None)
     zero = make_cancellation_env(
-        calendar, cancellation_model=CancellationModel(base_daily_cancellation_prob=0)
+        calendar, cancellation_model=CancellationModel(base_cancellation_prob=0)
     )
     for env in (disabled, zero):
         for stream, seed in zip(
@@ -614,7 +629,7 @@ def test_subprocess_environment_matches_seeded_local_cancellations(make_cancella
         seed=42,
         warmup_days=2,
         bar_update_mode="never",
-        cancellation_model=CancellationModel(base_daily_cancellation_prob=1),
+        cancellation_model=CancellationModel(base_cancellation_prob=1),
     )
     local = factory()
     vector = SubprocVecEnv([factory], start_method="fork")

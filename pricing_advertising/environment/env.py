@@ -675,7 +675,7 @@ class PricingEnv(gym.Env):
         confirmed_mask: np.ndarray,
     ) -> dict[int, int]:
         model = self.cancellation_model
-        if model is None or model.base_daily_cancellation_prob == 0:
+        if model is None or model.base_cancellation_prob == 0:
             return {}
         booking_ids = {}
         for index in np.flatnonzero(confirmed_mask):
