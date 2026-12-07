@@ -7,7 +7,7 @@
 <h1 align="center">Dynamic Pricing for Hotel Revenue Management with Reinforcement Learning</h1>
 
 <p align="center">
-  <i>Dynamic Pricing · Master Thesis · Politecnico di Milano</i>
+  <i>Master Thesis · Politecnico di Milano</i>
 </p>
 
 <p align="center">
